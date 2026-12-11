@@ -390,6 +390,28 @@
   .chipwrap.stack .chip{ text-align:left; }
 
   /* ---------- Home: form picker ---------- */
+  .home-sub button.link{ background:none; border:none; padding:0; color:var(--accent); font-weight:600; text-decoration:underline; cursor:pointer; font-size:inherit; font-family:inherit; }
+  .ch-head{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:10px 0 6px; }
+  .ch-tile{ background:var(--surface-2); border-radius:var(--radius-sm); padding:10px 6px; text-align:center; }
+  .ch-tile b{ display:block; font-size:22px; font-family:'Barlow Condensed',sans-serif; }
+  .ch-tile span{ font-size:11.5px; color:var(--ink-dim); }
+  .ch-tile.ok b{ color:var(--ok); }
+  .ch-row{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-sm); padding:10px 12px; margin-top:8px; }
+  .ch-row.win{ border-color:var(--ok); }
+  .ch-top{ display:flex; align-items:center; gap:10px; }
+  .ch-rank{ width:28px; height:28px; border-radius:99px; background:var(--surface-2); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px; flex:none; }
+  .ch-row.win .ch-rank{ background:var(--ok); color:#fff; }
+  .ch-name{ flex:1; font-weight:700; font-size:15px; }
+  .ch-score{ font-weight:700; font-size:15px; }
+  .ch-bar{ height:6px; border-radius:99px; background:var(--surface-2); margin:8px 0 8px; overflow:hidden; }
+  .ch-bar div{ height:100%; background:var(--accent); border-radius:99px; }
+  .ch-row.win .ch-bar div{ background:var(--ok); }
+  .ch-chips{ display:flex; flex-wrap:wrap; gap:5px; }
+  .ch-chip{ font-size:11.5px; padding:3px 7px; border-radius:99px; background:var(--surface-2); color:var(--ink-dim); }
+  .ch-chip b{ font-weight:700; }
+  .ch-chip.ok{ background:var(--ok-soft); color:var(--ok); }
+  .ch-chip.mid{ background:#fbecc4; color:#8a5a00; }
+  .ch-chip.ko{ background:var(--warn-soft); color:var(--warn); }
   .home-title{ font-size:28px; margin-bottom:2px; }
   .home-sub{ color:var(--ink-dim); font-size:14px; margin-bottom:20px; }
   .form-tile{
@@ -676,7 +698,7 @@ function todayISO(){ const d = new Date(); return d.getFullYear()+'-'+String(d.g
 /* ============================================================
    APP STATE
    ============================================================ */
-let appState = { formId:null, tab:'list', stepIndex:0, detailId:null, toast:null, textModal:null };
+let appState = { formId:null, challenge:false, tab:'list', stepIndex:0, detailId:null, toast:null, textModal:null };
 let state = {};
 
 function currentForm(){ return appState.formId ? getForm(appState.formId) : null; }
@@ -1323,7 +1345,7 @@ function renderAppBar(){
   if(!appState.formId){
     const online = navigator.onLine;
     return '<header class="appbar">'
-      + '<div class="appbar-row"><h1 class="appbar-title display">Terrain 2BDM</h1></div>'
+      + '<div class="appbar-row"><h1 class="appbar-title display">'+(appState.challenge?'Challenge Sécurité':'Terrain 2BDM')+'</h1></div>'
       + '<div class="appbar-sub"><span class="sync-dot '+(online?'on':'')+'"></span>'+(online?'Connecté':'Hors connexion')+'</div>'
       + '</header>';
   }
@@ -1354,7 +1376,8 @@ function renderAppBar(){
 
 function renderTabBar(){
   if(!appState.formId){
-    return '<nav class="tabbar"><button class="tab active">'+ICONS.home+'<span>Formulaires</span></button></nav>';
+    return '<nav class="tabbar"><button class="tab'+(appState.challenge?'':' active')+'" onclick="showChallenge(false)">'+ICONS.home+'<span>Formulaires</span></button>'
+      + '<button class="tab'+(appState.challenge?' active':'')+'" onclick="showChallenge(true)"><span style="font-size:20px;line-height:22px;">🏆</span><span>Challenge</span></button></nav>';
   }
   const listActive = appState.tab === 'list' || appState.tab === 'detail';
   const formActive = appState.tab === 'form';
@@ -1373,6 +1396,10 @@ function renderHomeScreen(){
   if(pending){
     html += '<div class="conn-banner off">'+pending+' saisie'+(pending>1?'s':'')+' en attente d’envoi au total.</div>';
   }
+  html += '<div class="form-tile" onclick="showChallenge(true)">'
+    + '<div class="form-tile-emoji">🏆</div>'
+    + '<div class="form-tile-text"><div class="form-tile-name">Challenge Sécurité</div><div class="form-tile-desc">Classement et avancement de chacun</div></div>'
+    + '<div class="form-tile-meta"><span class="form-tile-chevron">'+ICONS.chevron+'</span></div></div>';
   html += FORMS.map(f => {
     const hist = loadHistory(f.id);
     const pend = hist.filter(a=>a._status==='pending').length;
@@ -1539,10 +1566,59 @@ function renderDetailScreen(){
 }
 function currentDetailData(){ return loadHistory(appState.formId).find(a => a._id === appState.detailId); }
 
+/* ============================================================
+   CHALLENGE SÉCURITÉ (publié depuis l'Excel « Tableau des indicateurs 2BDM »)
+   ============================================================ */
+let challengeData = safeParse((function(){ try{ return localStorage.getItem('b2bdm_challenge'); }catch(e){ return null; } })(), null);
+let challengeLoading = false, challengeError = '';
+function showChallenge(on){ appState.challenge = on; window.scrollTo(0,0); render(); if(on) loadChallenge(); }
+async function loadChallenge(){
+  if(challengeLoading) return;
+  challengeLoading = true; challengeError = ''; render();
+  try{
+    const res = await fetch(SCRIPT_URL + '?action=challenge&t=' + Date.now());
+    const out = await res.json();
+    if(!out || !out.ok) throw new Error((out && out.message) || 'indisponible');
+    challengeData = out.data;
+    try{ localStorage.setItem('b2bdm_challenge', JSON.stringify(challengeData)); }catch(e){}
+  }catch(e){ challengeError = navigator.onLine ? 'Mise à jour impossible pour le moment.' : 'Hors connexion : dernier état connu.'; }
+  challengeLoading = false; render();
+}
+function chNum(v){ const n = parseFloat(String(v == null ? '' : v).replace(',', '.').replace(/[^\d.\-]/g, '')); return isNaN(n) ? null : n; }
+function renderChallengeScreen(){
+  const d = challengeData;
+  let html = '';
+  if(challengeLoading && !d) return '<div class="home-sub" style="margin-top:20px;">Chargement du challenge…</div>';
+  if(challengeError) html += '<div class="conn-banner off">' + esc(challengeError) + '</div>';
+  if(!d) return html + '<div class="home-sub" style="margin-top:20px;">Le challenge n’a pas encore été publié depuis le tableau des indicateurs.</div>';
+  html += '<div class="home-sub">Année ' + esc(d.annee || '') + ' · mis à jour le ' + esc(d.maj || '—')
+    + (challengeLoading ? ' · actualisation…' : ' · <button class="link" onclick="loadChallenge()">actualiser</button>') + '</div>';
+  html += '<div class="ch-head">'
+    + '<div class="ch-tile ok"><b>' + esc(d.reussite || '—') + '</b><span>salariés en réussite</span></div>'
+    + '<div class="ch-tile"><b>' + esc(d.taux || '—') + '</b><span>' + esc(d.objectif || '') + '</span></div>'
+    + '<div class="ch-tile"><b>' + esc(d.scoreMoyen || '—') + '</b><span>score moyen</span></div></div>';
+  const cols = d.colonnes || [], objs = d.objectifs || [];
+  html += (d.lignes || []).map(l => {
+    const win = /oui/i.test(l.reussite || '');
+    const pct = Math.max(0, Math.min(100, Math.round((l.scoreNum || 0) * 100)));
+    const chips = cols.map((c, i) => {
+      const v = (l.valeurs || [])[i], o = chNum(objs[i]), n = chNum(v);
+      let cls = '';
+      if(o && o > 0 && n !== null) cls = n >= o ? 'ok' : (n > 0 ? 'mid' : 'ko');
+      return '<span class="ch-chip ' + cls + '">' + esc(String(c).replace(/\s*\(si [^)]*\)/i, '')) + ' <b>' + esc(v == null || v === '' ? '—' : v) + (o && o > 0 && n !== null ? '/' + o : '') + '</b></span>';
+    }).join('');
+    return '<div class="ch-row' + (win ? ' win' : '') + '"><div class="ch-top"><span class="ch-rank">' + esc(l.rang || '') + '</span>'
+      + '<span class="ch-name">' + esc(l.nom) + '</span><span class="ch-score">' + esc(l.score || '') + (win ? ' ✓' : '') + '</span></div>'
+      + '<div class="ch-bar"><div style="width:' + pct + '%"></div></div><div class="ch-chips">' + chips + '</div></div>';
+  }).join('');
+  html += '<div class="home-sub" style="margin:12px 0 90px;">Vert = objectif atteint · Orange = en cours · Rouge = rien encore. Un audit compte pour l’auditeur.</div>';
+  return html;
+}
+
 function render(){
   const app = document.getElementById('app');
   let view = '';
-  if(!appState.formId) view = renderHomeScreen();
+  if(!appState.formId) view = appState.challenge ? renderChallengeScreen() : renderHomeScreen();
   else if(appState.tab === 'form') view = renderFormScreen();
   else if(appState.tab === 'detail') view = renderDetailScreen();
   else view = renderListScreen();
