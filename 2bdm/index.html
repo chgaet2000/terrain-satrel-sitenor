@@ -358,6 +358,15 @@
   .modal-hint{ margin:8px 2px 0; font-size:12px; color:var(--ink-faint); }
   .modal-foot{ display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
 
+  .photo-grid{ display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-bottom:12px; }
+  .photo-thumb{ position:relative; border-radius:var(--radius-sm); overflow:hidden; border:1px solid var(--line-strong); background:var(--surface-2); aspect-ratio:4/3; }
+  .photo-thumb img{ width:100%; height:100%; object-fit:cover; display:block; }
+  .photo-del{ position:absolute; top:6px; right:6px; width:30px; height:30px; border-radius:99px; border:none; background:rgba(20,18,14,.7); color:#fff; font-size:14px; cursor:pointer; }
+  .photo-actions{ display:flex; flex-direction:column; gap:8px; }
+  .photo-actions .btn{ width:100%; cursor:pointer; }
+  .field .photo-actions label.btn{ display:inline-flex; justify-content:center; margin:0; font-size:15px; }
+  .field .photo-actions label.btn-primary{ color:var(--accent-ink); }
+  .field .photo-actions label.is-disabled{ opacity:.45; pointer-events:none; }
   .visually-hidden{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); }
 
   /* ---------- Chip select (checkbox / radio option lists) ---------- */
@@ -459,6 +468,7 @@ const STEPS_REMONTEE = [
       {key:'action_immediate', label:'Action(s) immédiate(s)', type:'textarea', entry:'entry.1095865334'},
       {key:'gravite', label:'Gravité de l’évènement', type:'scale-inline', entry:'entry.1438638956', required:true, minLabel:'Mineur', maxLabel:'Accident mortel'},
       {key:'probabilite', label:'Probabilité de l’évènement', type:'scale-inline', entry:'entry.1709389767', required:true, minLabel:'Extrêmement rare', maxLabel:'Très fréquent'},
+      {key:'photos', label:'Photos', type:'photos', max:4},
     ]
   },
   { id:'actions', kind:'fields', title:'Plan d’actions', eyebrow:'Étape 3',
@@ -846,7 +856,7 @@ function buildFormParams(steps, data){
   const p = new URLSearchParams();
 
   function addField(f){
-    if(f.type === 'note') return;
+    if(f.type === 'note' || f.type === 'photos') return;
     const v = data[f.key];
     if(v === undefined || v === '' || v === null) return;
     if(f.type === 'date'){
@@ -899,22 +909,72 @@ function buildFormParams(steps, data){
   return p;
 }
 
+/* ---------- Photos ---------- */
+function compressImage(file, maxSide, quality){
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const w = Math.round(img.width * k), h = Math.round(img.height * k);
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      resolve(c.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('image illisible')); };
+    img.src = url;
+  });
+}
+async function addPhotos(key, input, max){
+  const files = Array.from(input.files || []);
+  input.value = '';
+  const arr = Array.isArray(state[key]) ? state[key].slice() : [];
+  for(const file of files){
+    if(arr.length >= max){ showToast('Maximum ' + max + ' photos'); break; }
+    try{ arr.push({ id: uid(), data: await compressImage(file, 1280, 0.7) }); }
+    catch(e){ showToast('Photo illisible'); }
+  }
+  state[key] = arr; saveDraft(); render();
+}
+function removePhoto(key, id){
+  state[key] = (Array.isArray(state[key]) ? state[key] : []).filter(p => p.id !== id);
+  saveDraft(); render();
+}
+function renderPhotosField(f){
+  const arr = Array.isArray(state[f.key]) ? state[f.key] : [];
+  const full = arr.length >= f.max;
+  const thumbs = arr.map(p =>
+    '<div class="photo-thumb"><img src="' + p.data + '" alt="Photo">'
+    + '<button type="button" class="photo-del" onclick="removePhoto(\'' + f.key + '\',\'' + p.id + '\')" aria-label="Supprimer la photo">✕</button></div>'
+  ).join('');
+  const dis = full ? ' disabled' : '';
+  return '<div class="field"><label>' + esc(f.label) + ' <span style="color:var(--ink-faint);font-weight:400;">(' + arr.length + '/' + f.max + ', facultatif)</span></label>'
+    + (thumbs ? '<div class="photo-grid">' + thumbs + '</div>' : '')
+    + '<div class="photo-actions">'
+    + '<label class="btn btn-primary' + (full ? ' is-disabled' : '') + '">📷 Prendre une photo'
+    + '<input type="file" accept="image/*" capture="environment" class="visually-hidden"' + dis + ' onchange="addPhotos(\'' + f.key + '\',this,' + f.max + ')"></label>'
+    + '<label class="btn btn-ghost' + (full ? ' is-disabled' : '') + '">Choisir dans la galerie'
+    + '<input type="file" accept="image/*" multiple class="visually-hidden"' + dis + ' onchange="addPhotos(\'' + f.key + '\',this,' + f.max + ')"></label>'
+    + '</div></div>';
+}
+
+/* Envoi via le script Google « Envoi PDF 2BDM » (application Web) :
+   il range les photos dans Drive, transmet la fiche au Google Form
+   et confirme réellement l'enregistrement. */
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwOA_Xr354TmGEYb7_3h_pA7t4fFtwLoBE3WAtERYdu5xccazecc3qNt1TG63Aw9cpgNw/exec';
 async function postToGoogleForm(actionUrl, steps, data){
   const params = buildFormParams(steps, data);
-  /* Hébergée en application Web Google Apps Script : envoi côté serveur,
-     avec confirmation réelle du Google Form. */
-  if(window.google && google.script && google.script.run){
-    const res = await new Promise((ok, ko) => google.script.run
-      .withSuccessHandler(ok).withFailureHandler(ko)
-      .envoyerReponse(actionUrl, params.toString()));
-    if(!res || !res.ok) throw new Error((res && res.message) || 'Envoi refusé par le formulaire');
-    return;
-  }
-  await fetch(actionUrl, {
-    method: 'POST', mode: 'no-cors',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: params.toString(),
-  });
+  const list = Array.isArray(data.photos) ? data.photos : [];
+  const photos = list.filter(p => p && p.data).map(p => p.data);
+  // Corps en text/plain : pas de pré-requête CORS, accepté par Apps Script.
+  const res = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'submit', actionUrl, params: params.toString(), photos }) });
+  if(!res.ok) throw new Error('HTTP ' + res.status);
+  let out;
+  try{ out = await res.json(); }catch(e){ throw new Error('service Google indisponible'); }
+  if(!out || !out.ok) throw new Error((out && out.message) || 'Envoi refusé par le formulaire');
+  list.forEach(p => { delete p.data; p.sent = true; });   // libère la mémoire du téléphone
 }
 
 async function submitEntry(){
@@ -1002,6 +1062,7 @@ function recordToText(form, data){
     if(step.kind === 'fields'){
       step.fields.forEach(f => {
         if(f.type==='note') return;
+        if(f.type==='photos'){ const n = Array.isArray(data[f.key]) ? data[f.key].length : 0; if(n) block.push(f.label+' : '+n+' photo(s)'); return; }
         const v = data[f.key];
         if(Array.isArray(v) && v.length) block.push(f.label+' : '+v.join(', '));
         else if(v) block.push(f.label+' : '+v);
@@ -1107,6 +1168,7 @@ function renderField(f){
   if(f.type === 'scale-inline'){
     return '<div class="field"><label>'+esc(f.label)+req+'</label>'+renderScaleInline(f)+'</div>';
   }
+  if(f.type === 'photos') return renderPhotosField(f);
   const val = state[f.key]!==undefined ? state[f.key] : '';
   if(f.type === 'textarea'){
     return '<div class="field"><label>'+esc(f.label)+req+'</label>'
@@ -1422,6 +1484,12 @@ function renderDetailScreen(){
     if(step.kind === 'fields'){
       step.fields.forEach(f => {
         if(f.type==='note') return;
+        if(f.type==='photos'){
+          const arr = Array.isArray(data[f.key]) ? data[f.key] : [];
+          if(arr.length) sectionHtml += '<div class="kv-row"><span class="k">'+esc(f.label)+'</span><span class="v">'+arr.length+' photo(s)</span></div>'
+            + (arr.some(p => p.data) ? '<div class="photo-grid">'+arr.filter(p => p.data).map(p => '<div class="photo-thumb"><img src="'+p.data+'" alt="Photo"></div>').join('')+'</div>' : '');
+          return;
+        }
         const v = data[f.key];
         const display = Array.isArray(v) ? v.join(', ') : v;
         if(display) sectionHtml += '<div class="kv-row"><span class="k">'+esc(f.label)+'</span><span class="v">'+esc(display)+'</span></div>';
